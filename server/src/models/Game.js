@@ -35,6 +35,7 @@ const gameSchema = new mongoose.Schema(
     timeControl: { type: String, required: true }, // "3+2"
     category: { type: String, enum: ['bullet', 'blitz', 'rapid'], required: true },
     rated: { type: Boolean, default: true },
+    mode: { type: String, enum: ['MATCHMAKING', 'CHALLENGE', 'AI'], default: 'MATCHMAKING' },
     status: { type: String, enum: STATUSES, default: 'WAITING', index: true },
     fen: { type: String, default: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1' },
     pgn: { type: String, default: '' },
@@ -48,6 +49,10 @@ const gameSchema = new mongoose.Schema(
     turn: { type: String, enum: ['w', 'b'], default: 'w' },
     result: { type: String, enum: ['1-0', '0-1', '1/2-1/2', null], default: null },
     reason: { type: String, enum: [...REASONS, null], default: null },
+    ratingBefore: {
+      w: { type: Number, default: null },
+      b: { type: Number, default: null },
+    },
     ratingDelta: {
       w: { type: Number, default: 0 },
       b: { type: Number, default: 0 },
