@@ -80,7 +80,7 @@ export function applyMove({ gameId, userId, uci, promotion, moveNo }, now = Date
     game.drawOfferBy = null; // any move clears a pending draw offer
     if (game.status === 'WAITING' && colour === 'w') game.status = 'ACTIVE';
 
-    const ended = checkGameEnd(chess);
+    const ended = checkGameEnd(chess, game);
     let over = null;
     if (ended) over = await endGame(game, ended, now);
     else await game.save();
