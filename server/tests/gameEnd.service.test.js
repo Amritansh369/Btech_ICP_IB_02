@@ -1,9 +1,12 @@
-import { test, beforeEach, afterEach } from 'node:test';
+import { test, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
+import mongoose from 'mongoose';
 import { Chess } from 'chess.js';
-import { checkGameEnd } from '../src/services/gameEnd.service.js';
+import { checkGameEnd, finishGame } from '../src/services/gameEnd.service.js';
 import { applyMove } from '../src/services/game.service.js';
 import { stopClock } from '../src/services/clock.service.js';
+import { Game, RatingHistory, User } from '../src/models/index.js';
+import { setIO } from '../src/realtime/io.js';
 import { installFakeDb, ids } from './helpers/fakeDb.js';
 
 let db;
@@ -12,6 +15,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   db.restore();
+  setIO(null);
   stopClock();
 });
 
@@ -84,4 +88,145 @@ test('applyMove + checkGameEnd detects INSUFFICIENT material', async () => {
     { result: over.result, reason: over.reason },
     { result: '1/2-1/2', reason: 'INSUFFICIENT' }
   );
+});
+
+function setupTransactionMocks(fakeUsers, historyRows, emitted) {
+  let txCount = 0;
+  mock.method(mongoose, 'startSession', async () => ({
+    async withTransaction(fn) {
+      txCount += 1;
+      return fn();
+    },
+    async endSession() {},
+  }));
+  mock.method(User, 'findById', async (id) => fakeUsers.get(String(id)) ?? null);
+  mock.method(RatingHistory, 'insertMany', async (docs) => {
+    historyRows.push(...docs);
+    return docs;
+  });
+  setIO({
+    to(room) {
+      return {
+        emit(event, payload) {
+          emitted.push({ room, event, payload });
+        },
+      };
+    },
+  });
+  return () => txCount;
+}
+
+function makeFakeUser(name, blitz) {
+  const u = new User({
+    name,
+    email: `${name.toLowerCase()}@example.com`,
+    passwordHash: 'hash',
+    ratings: { bullet: 1200, blitz, rapid: 1200 },
+  });
+  u.save = async function save() {
+    return this;
+  };
+  return u;
+}
+
+test('finishGame runs Elo transaction once even when called twice (sequential & concurrent)', async () => {
+  const riya = makeFakeUser('Riya', 1200);
+  const kabir = makeFakeUser('Kabir', 1260);
+  const fakeUsers = new Map([
+    [String(riya._id), riya],
+    [String(kabir._id), kabir],
+  ]);
+  const historyRows = [];
+  const emitted = [];
+  const getTxCount = setupTransactionMocks(fakeUsers, historyRows, emitted);
+
+  const game = db.createGame({
+    white: riya._id,
+    black: kabir._id,
+    status: 'ACTIVE',
+    rated: true,
+    category: 'blitz',
+  });
+  const gameId = String(game._id);
+
+  // Concurrent double call + sequential third call
+  const [first, second] = await Promise.all([
+    finishGame(gameId, { result: '1-0', reason: 'RESIGN' }, 5000, { useTransaction: true }),
+    finishGame(gameId, { result: '1-0', reason: 'RESIGN' }, 5001, { useTransaction: true }),
+  ]);
+  const third = await finishGame(gameId, { result: '0-1', reason: 'TIMEOUT' }, 5002, {
+    useTransaction: true,
+  });
+
+  assert.equal(getTxCount(), 1);
+  assert.ok(first);
+  assert.equal(second, null);
+  assert.equal(third, null);
+
+  assert.equal(game.status, 'FINISHED');
+  assert.equal(game.result, '1-0');
+  assert.equal(game.reason, 'RESIGN');
+  assert.deepEqual(game.ratingBefore.toObject(), { w: 1200, b: 1260 });
+  assert.deepEqual(game.ratingDelta.toObject(), { w: 19, b: -19 });
+  assert.equal(riya.ratings.blitz, 1219);
+  assert.equal(kabir.ratings.blitz, 1241);
+  assert.equal(riya.gamesPlayed.blitz, 1);
+  assert.equal(kabir.gamesPlayed.blitz, 1);
+  assert.equal(riya.stats.blitz.wins, 1);
+  assert.equal(kabir.stats.blitz.losses, 1);
+
+  assert.equal(historyRows.length, 2);
+  assert.equal(historyRows[0].delta, 19);
+  assert.equal(historyRows[1].delta, -19);
+
+  assert.equal(emitted.length, 1);
+  assert.equal(emitted[0].room, `game:${gameId}`);
+  assert.equal(emitted[0].event, 'game:over');
+  assert.deepEqual(emitted[0].payload, {
+    gameId,
+    result: '1-0',
+    reason: 'RESIGN',
+    ratingDelta: { w: 19, b: -19 },
+  });
+});
+
+test('finishGame does not update Elo or RatingHistory for unrated or aborted games', async () => {
+  const riya = makeFakeUser('Riya', 1200);
+  const kabir = makeFakeUser('Kabir', 1260);
+  const fakeUsers = new Map([
+    [String(riya._id), riya],
+    [String(kabir._id), kabir],
+  ]);
+  const historyRows = [];
+  const emitted = [];
+  setupTransactionMocks(fakeUsers, historyRows, emitted);
+
+  const casual = db.createGame({
+    white: riya._id,
+    black: kabir._id,
+    status: 'ACTIVE',
+    rated: false,
+    category: 'blitz',
+  });
+  const res = await finishGame(String(casual._id), { result: '1-0', reason: 'CHECKMATE' }, 6000, {
+    useTransaction: true,
+  });
+  assert.deepEqual(res.ratingDelta, { w: 0, b: 0 });
+  assert.equal(riya.ratings.blitz, 1200);
+  assert.equal(historyRows.length, 0);
+
+  const waiting = db.createGame({
+    white: riya._id,
+    black: kabir._id,
+    status: 'WAITING',
+    rated: true,
+    category: 'blitz',
+  });
+  const aborted = await finishGame(String(waiting._id), { result: null, reason: 'ABORT' }, 7000, {
+    useTransaction: true,
+  });
+  assert.equal(waiting.status, 'ABORTED');
+  assert.equal(aborted.result, null);
+  assert.deepEqual(aborted.ratingDelta, { w: 0, b: 0 });
+  assert.equal(historyRows.length, 0);
 });
