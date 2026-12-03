@@ -15,12 +15,12 @@ const other = (c) => (c === 'w' ? 'b' : 'w');
 const winFor = (c) => (c === 'w' ? '1-0' : '0-1');
 
 // Called after every move. Returns { result, reason } or null.
-export function checkGameEnd(chess) {
+export function checkGameEnd(chess, _game) {
   if (chess.isCheckmate()) return { result: winFor(other(chess.turn())), reason: 'CHECKMATE' };
   if (chess.isStalemate()) return { result: '1/2-1/2', reason: 'STALEMATE' };
-  if (chess.isInsufficientMaterial()) return { result: '1/2-1/2', reason: 'INSUFFICIENT' };
   if (chess.isThreefoldRepetition()) return { result: '1/2-1/2', reason: 'THREEFOLD' };
   if (chess.isDrawByFiftyMoves()) return { result: '1/2-1/2', reason: 'FIFTY_MOVE' };
+  if (chess.isInsufficientMaterial()) return { result: '1/2-1/2', reason: 'INSUFFICIENT' };
   return null;
 }
 
