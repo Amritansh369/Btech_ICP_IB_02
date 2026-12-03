@@ -1,15 +1,21 @@
 import { Server } from 'socket.io';
 import jwt from 'jsonwebtoken';
+import { setIO, getIO, userRoom } from './io.js';
+import { registerQueueHandlers } from './queue.handlers.js';
+import { registerGameHandlers } from './game.handlers.js';
+
+export { getIO };
 
 export function initRealtime(httpServer) {
   const io = new Server(httpServer, { cors: { origin: process.env.CLIENT_URL } });
+  setIO(io);
 
   // Authenticate every socket with the same JWT as REST (AUTH-1)
   io.use((socket, next) => {
     try {
       const token = socket.handshake.auth?.token;
       const payload = jwt.verify(token, process.env.JWT_SECRET);
-      socket.userId = payload.sub;
+      socket.userId = String(payload.sub);
       next();
     } catch {
       next(new Error('UNAUTHENTICATED'));
@@ -17,7 +23,10 @@ export function initRealtime(httpServer) {
   });
 
   io.on('connection', (socket) => {
-    // TODO: register queue.handlers.js and game.handlers.js
+    // Personal room: match:found and other per-user events reach every tab of this user.
+    socket.join(userRoom(socket.userId));
+    registerQueueHandlers(io, socket);
+    registerGameHandlers(io, socket);
   });
 
   return io;

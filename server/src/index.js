@@ -5,6 +5,7 @@ import helmet from 'helmet';
 import cors from 'cors';
 import mongoose from 'mongoose';
 import { initRealtime } from './realtime/index.js';
+import { startClock } from './services/clock.service.js';
 
 const app = express();
 app.use(helmet());
@@ -18,7 +19,10 @@ app.use((err, req, res, next) => {
   const status = err.status || 500;
   res.status(status).json({
     success: false,
-    error: { code: err.code || 'SERVER_ERROR', message: status === 500 ? 'Something went wrong' : err.message },
+    error: {
+      code: err.code || 'SERVER_ERROR',
+      message: status === 500 ? 'Something went wrong' : err.message,
+    },
   });
 });
 
@@ -28,6 +32,7 @@ initRealtime(server);
 const PORT = process.env.PORT || 5000;
 mongoose
   .connect(process.env.MONGO_URI)
+  .then(() => startClock())
   .then(() => server.listen(PORT, () => console.log(`Server on :${PORT}`)))
   .catch((e) => {
     console.error('Mongo connection failed', e.message);

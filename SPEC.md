@@ -19,14 +19,20 @@ WAITING → ACTIVE (first White move) · WAITING → ABORTED (no move in 20 s) �
 |---|---|---|
 | C→S | queue:join / queue:leave | { timeControl: "3+2", rated } |
 | S→C | match:found | { gameId, colour, opponent } |
-| C→S | game:join | { gameId } → game:state |
-| C→S | game:move | { gameId, uci, promotion?, moveNo } |
-| S→C | game:moved | { san, fen, clocks:{w,b}, turn, moveNo, serverTs } |
-| S→C | game:error | { code: ILLEGAL_MOVE \| NOT_YOUR_TURN \| GAME_OVER } |
-| C→S | game:resign / game:draw-offer / game:draw-accept / game:abort | — |
-| S→C | game:over | { result, reason, ratingDelta:{w,b} } |
-| S→C | opponent:status | { connected, since } |
-| both | chat:message | { gameId, text } |
+| C→S | game:join | { gameId } → game:state (also used to reconnect; works for spectators) |
+| S→C | game:state | full state + { you: 'w'\|'b'\|'spectator', presence:{w,b}, spectators, chat[], serverTs } |
+| C→S | game:leave | { gameId } |
+| C→S | game:move | { gameId, uci, promotion?, moveNo } — moveNo = 1-based ply being played (moves.length + 1) |
+| S→C | game:moved | { gameId, san, uci, fen, clocks:{w,b}, turn, moveNo, serverTs } |
+| S→C | game:error | { gameId, code: ILLEGAL_MOVE \| NOT_YOUR_TURN \| GAME_OVER \| STALE_MOVE \| NOT_A_PLAYER \| GAME_NOT_FOUND \| GAME_NOT_STARTED \| CANNOT_ABORT \| NO_DRAW_OFFER \| BAD_REQUEST \| RATE_LIMITED } |
+| C→S | game:resign / game:draw-offer / game:draw-accept / game:draw-decline / game:abort | { gameId } |
+| S→C | game:draw-offered / game:draw-declined | { gameId, by: 'w'\|'b' } |
+| S→C | game:over | { gameId, result, reason, ratingDelta:{w,b} } |
+| S→C | opponent:status | { gameId, colour, connected, since } |
+| S→C | game:spectators | { gameId, count } |
+| both | chat:message | C→S { gameId, text } · S→C { gameId, userId, colour, text, ts } (players only, 5 msgs / 10 s) |
+
+Every C→S event accepts an optional ack callback that receives `{ ok: true }` or `{ ok: false, code }`.
 
 ## Ratings
 Elo, flat **K = 32** (documented choice). expected = 1/(1+10^((Rb−Ra)/400)); delta = round(K·(score−expected)). Categories: bullet (1+0), blitz (3+2, 5+0), rapid (10+0).
