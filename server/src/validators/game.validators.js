@@ -20,6 +20,10 @@ export const chatInput = z
   })
   .strict();
 
+export const gameIdParamsSchema = z.object({
+  id: gameId,
+});
+
 export const saveAiGameSchema = z.object({
   pgn: z.string().trim().min(1, 'PGN is required').max(50000),
   aiLevel: z.number().int().min(1).max(8),
