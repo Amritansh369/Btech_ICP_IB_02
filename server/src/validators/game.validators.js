@@ -41,3 +41,34 @@ export const saveAiGameSchema = z.object({
   ]),
   timeControl: z.enum(['1+0', '3+2', '5+0', '10+0']).optional().default('10+0'),
 });
+
+const evalSchema = z.union([
+  z.number(),
+  z
+    .object({
+      cp: z.number().nullable().optional(),
+      mate: z.number().int().nullable().optional(),
+    })
+    .refine((v) => v.cp != null || v.mate != null, {
+      message: 'eval must include cp or mate',
+    }),
+]);
+
+const analysisPlySchema = z.object({
+  fen: z.string().trim().min(1),
+  played: z.string().trim().min(2).max(16),
+  best: z.string().trim().min(2).max(16),
+  pv: z.array(z.string().trim().min(2).max(16)).default([]),
+  evalBefore: evalSchema,
+  evalAfter: evalSchema,
+  classification: z.enum(['Best', 'Excellent', 'Good', 'Inaccuracy', 'Mistake', 'Blunder']),
+});
+
+export const saveAnalysisSchema = z.object({
+  depth: z.number().int().min(1).max(30),
+  plies: z.array(analysisPlySchema).min(1),
+  accuracy: z.object({
+    w: z.number().min(0).max(100),
+    b: z.number().min(0).max(100),
+  }),
+});
