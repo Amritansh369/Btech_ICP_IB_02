@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { Chess } from 'chess.js';
-import { Chessboard } from 'react-chessboard';
+import { hasAuthToken, saveAiGame } from '../api.js';
+import Board from '../components/board/Board.jsx';
+import MoveList from '../components/movelist/MoveList.jsx';
 import {
   AI_LEVELS,
   AI_TIME_CONTROLS,
@@ -50,6 +53,7 @@ function sleep(ms) {
 }
 
 export default function PlayAI() {
+  const navigate = useNavigate();
   const { analyse, cancel, isThinking } = useEngine();
 
   const [selectedLevel, setSelectedLevel] = useState(4);
@@ -70,8 +74,10 @@ export default function PlayAI() {
   const [clocks, setClocks] = useState({ w: 180_000, b: 180_000 });
   const [clockRunning, setClockRunning] = useState(false);
   const [gameOver, setGameOver] = useState(null);
-  // Kept in state when the game ends; Phase 3 wires this to POST /api/v1/games/ai
   const [finishedGamePayload, setFinishedGamePayload] = useState(null);
+  const [savedGameId, setSavedGameId] = useState(null);
+  const [savingGame, setSavingGame] = useState(false);
+  const [saveError, setSaveError] = useState(null);
   const [copiedPgn, setCopiedPgn] = useState(false);
   const [engineError, setEngineError] = useState(null);
   const [aiThinkingDelay, setAiThinkingDelay] = useState(false);
@@ -101,15 +107,33 @@ export default function PlayAI() {
       );
 
       const pgn = chess.pgn();
-      setGameOver({ ...outcome, pgn });
-      setFinishedGamePayload({
+      const payload = {
         pgn,
         aiLevel: level,
         colour,
         result: outcome.result,
         reason: outcome.reason,
         timeControl: tc,
-      });
+      };
+      setGameOver({ ...outcome, pgn });
+      setFinishedGamePayload(payload);
+      setSavedGameId(null);
+      setSaveError(null);
+
+      if (chess.history().length > 0 && hasAuthToken()) {
+        setSavingGame(true);
+        saveAiGame(payload)
+          .then((data) => {
+            const game = data?.game || data;
+            if (game?._id) setSavedGameId(String(game._id));
+          })
+          .catch((err) => {
+            setSaveError(err?.message || 'Could not save game');
+          })
+          .finally(() => {
+            setSavingGame(false);
+          });
+      }
     },
     [cancel]
   );
@@ -134,6 +158,9 @@ export default function PlayAI() {
     setClockRunning(false);
     setGameOver(null);
     setFinishedGamePayload(null);
+    setSavedGameId(null);
+    setSavingGame(false);
+    setSaveError(null);
     setCopiedPgn(false);
     setEngineError(null);
     setAiThinkingDelay(false);
@@ -320,42 +347,49 @@ export default function PlayAI() {
     }
   }, [finishedGamePayload]);
 
-  const movePairs = useMemo(() => {
-    const pairs = [];
-    for (let i = 0; i < moves.length; i += 2) {
-      pairs.push({
-        moveNumber: i / 2 + 1,
-        white: moves[i],
-        black: moves[i + 1] || '',
-      });
+  const handleSaveAndReview = useCallback(async () => {
+    if (!finishedGamePayload || moves.length === 0) return;
+    if (savedGameId) {
+      navigate(`/review/${savedGameId}`);
+      return;
     }
-    return pairs;
-  }, [moves]);
+    setSavingGame(true);
+    setSaveError(null);
+    try {
+      const data = await saveAiGame(finishedGamePayload);
+      const game = data?.game || data;
+      if (game?._id) {
+        const id = String(game._id);
+        setSavedGameId(id);
+        navigate(`/review/${id}`);
+      }
+    } catch (err) {
+      setSaveError(
+        err?.status === 401
+          ? 'Please log in to save AI games and open Game Review.'
+          : err?.message || 'Could not save AI game'
+      );
+    } finally {
+      setSavingGame(false);
+    }
+  }, [finishedGamePayload, moves.length, savedGameId, navigate]);
 
-  const customSquareStyles = useMemo(() => {
-    const styles = {};
-    if (lastMove) {
-      styles[lastMove.from] = { backgroundColor: 'rgba(245, 165, 36, 0.35)' };
-      styles[lastMove.to] = { backgroundColor: 'rgba(245, 165, 36, 0.45)' };
-    }
+  const checkSquare = useMemo(() => {
     const chess = chessRef.current;
-    if (chess.inCheck()) {
-      const board = chess.board();
-      for (let r = 0; r < 8; r += 1) {
-        for (let c = 0; c < 8; c += 1) {
-          const sq = board[r][c];
-          if (sq && sq.type === 'k' && sq.color === chess.turn()) {
-            const file = 'abcdefgh'[c];
-            const rank = String(8 - r);
-            styles[`${file}${rank}`] = {
-              backgroundColor: 'rgba(229, 72, 77, 0.55)',
-            };
-          }
+    if (!chess.inCheck()) return null;
+    const board = chess.board();
+    for (let r = 0; r < 8; r += 1) {
+      for (let c = 0; c < 8; c += 1) {
+        const sq = board[r][c];
+        if (sq && sq.type === 'k' && sq.color === chess.turn()) {
+          return `${'abcdefgh'[c]}${8 - r}`;
         }
       }
     }
-    return styles;
-  }, [lastMove, fen]);
+    return null;
+  }, [fen]);
+
+  const moveListItems = useMemo(() => moves.map((san) => ({ san })), [moves]);
 
   const topColour = playerColour === 'w' ? 'b' : 'w';
   const bottomColour = playerColour;
@@ -396,22 +430,17 @@ export default function PlayAI() {
             </div>
           </div>
 
-          {/* Temporary react-chessboard instance; Member 3's shared Board replaces this in Phase 2 */}
-          <div className="w-full max-w-[560px] aspect-square rounded-lg overflow-hidden shadow-xl border border-white/10">
-            <Chessboard
-              id="play-ai-board"
-              position={fen}
-              onPieceDrop={handlePieceDrop}
-              onPromotionCheck={handlePromotionCheck}
-              onPromotionPieceSelect={handlePromotionPieceSelect}
-              boardOrientation={playerColour === 'b' ? 'black' : 'white'}
-              arePiecesDraggable={!gameOver && turn === playerColour}
-              animationDuration={150}
-              customDarkSquareStyle={{ backgroundColor: '#769656' }}
-              customLightSquareStyle={{ backgroundColor: '#EEEED2' }}
-              customSquareStyles={customSquareStyles}
-            />
-          </div>
+          <Board
+            id="play-ai-board"
+            position={fen}
+            orientation={playerColour === 'b' ? 'black' : 'white'}
+            readOnly={Boolean(gameOver) || turn !== playerColour}
+            lastMove={lastMove}
+            checkSquare={checkSquare}
+            onPieceDrop={handlePieceDrop}
+            onPromotionCheck={handlePromotionCheck}
+            onPromotionPieceSelect={handlePromotionPieceSelect}
+          />
 
           <div className="flex items-center justify-between rounded-lg bg-[#262421] px-4 py-2.5 border border-white/10">
             <div className="flex items-center gap-2.5">
@@ -560,6 +589,30 @@ export default function PlayAI() {
                   {copiedPgn ? 'Copied PGN' : 'Copy PGN'}
                 </button>
               </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {savedGameId ? (
+                  <Link
+                    to={`/review/${savedGameId}`}
+                    className="rounded bg-[#F5A524] px-3 py-1.5 text-xs font-semibold text-[#161512] hover:brightness-110 transition"
+                  >
+                    Open Game Review &rarr;
+                  </Link>
+                ) : (
+                  moves.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleSaveAndReview}
+                      disabled={savingGame}
+                      className="rounded bg-[#F5A524] px-3 py-1.5 text-xs font-semibold text-[#161512] hover:brightness-110 disabled:opacity-50 transition"
+                    >
+                      {savingGame ? 'Saving...' : 'Save & Review'}
+                    </button>
+                  )
+                )}
+              </div>
+              {saveError && (
+                <div className="text-xs text-[#E5484D]">{saveError}</div>
+              )}
               <pre className="max-h-32 overflow-y-auto rounded bg-[#161512] p-2.5 text-xs font-mono text-neutral-300 whitespace-pre-wrap break-words">
                 {finishedGamePayload.pgn}
               </pre>
@@ -571,21 +624,7 @@ export default function PlayAI() {
               <h2 className="text-sm font-semibold text-neutral-200">Moves</h2>
               <span className="text-xs text-neutral-400">{moves.length} plies</span>
             </div>
-            {movePairs.length === 0 ? (
-              <p className="text-xs text-neutral-500">
-                Make a move on the board to begin playing.
-              </p>
-            ) : (
-              <div className="max-h-64 overflow-y-auto grid grid-cols-[2.5rem_1fr_1fr] gap-y-1 text-sm font-mono">
-                {movePairs.map((pair) => (
-                  <div key={pair.moveNumber} className="contents">
-                    <span className="text-neutral-500">{pair.moveNumber}.</span>
-                    <span className="text-neutral-100">{pair.white}</span>
-                    <span className="text-neutral-300">{pair.black}</span>
-                  </div>
-                ))}
-              </div>
-            )}
+            <MoveList moves={moveListItems} activePly={moves.length} />
           </div>
         </div>
       </div>
